@@ -997,9 +997,119 @@ function! git#PickaxeTimeline(keyword)
 endfunction
 ""}}}
 
+""""""""""""""""""""""""" Search """"""""""""""""""""""""""" {{{
+" Every changed line matching the pattern, from all commits that touched one
+function! git#Search(pattern)
+  " \x01 marks commits, a bare hash could also be a patch line
+  let cmd = ["-c", "diff.noprefix=false", "-c", "core.quotepath=false", "log",
+        \ "-i", "-G" .. a:pattern, "-p", "-U0", "--no-color", "--no-ext-diff",
+        \ "--format=%x01%H%x01%P%x01%s"]
+  try
+    let lines = git#ExecuteOrThrow(cmd, "Bad pattern: " .. a:pattern)
+    call qutil#SetQuickfix(s:SearchItems(lines, a:pattern), 'Search')
+  catch
+    echo v:exception
+  endtry
+endfunction
+
+" Removed lines are reported in the parent, the last commit still holding them
+function! s:SearchItems(lines, pattern)
+  let items = []
+  let [hash, parent, subject] = ['', '', '']
+  let [old_path, new_path] = ['', '']
+  let [old_lnum, new_lnum] = [0, 0]
+  " A removed '-- foo' reads '--- foo', so file names only count before a hunk
+  let in_hunk = v:false
+
+  for line in a:lines
+    if line[0] == "\x01"
+      let [hash, parents, subject] = split(line, "\x01", v:true)[1:]
+      let parent = get(split(parents), 0, '')
+      let in_hunk = v:false
+    elseif line =~# '^diff --git '
+      let in_hunk = v:false
+    elseif !in_hunk && line =~# '^--- '
+      let old_path = matchstr(line, '^--- a/\zs.*')
+    elseif !in_hunk && line =~# '^+++ '
+      let new_path = matchstr(line, '^+++ b/\zs.*')
+    elseif line =~# '^@@ '
+      let hunk = matchlist(line, '^@@ -\(\d\+\)\%(,\d\+\)\= +\(\d\+\)')
+      let [old_lnum, new_lnum] = [str2nr(hunk[1]), str2nr(hunk[2])]
+      let in_hunk = v:true
+    elseif in_hunk && line[0] == '-'
+      if line[1:] =~? a:pattern && !empty(parent) && !empty(old_path)
+        call add(items, #{filename: FugitiveFind(parent .. ':' .. old_path),
+              \ lnum: old_lnum, col: 1, text: line[1:],
+              \ module: printf('%s - %s', strpart(hash, 0, 8), subject)})
+      endif
+      let old_lnum += 1
+    elseif in_hunk && line[0] == '+'
+      if line[1:] =~? a:pattern && !empty(new_path)
+        call add(items, #{filename: FugitiveFind(hash .. ':' .. new_path),
+              \ lnum: new_lnum, col: 1, text: line[1:],
+              \ module: printf('%s + %s', strpart(hash, 0, 8), subject)})
+      endif
+      let new_lnum += 1
+    endif
+  endfor
+  return items
+endfunction
+""}}}
+
+""""""""""""""""""""""""" Line log """"""""""""""""""""""""""" {{{
+" Every past version of the lines under the cursor. ':Gclog' already loads the
+" fugitive objects at the right lines, we only swap the commit subject for the
+" lines as they read in that commit.
+function! git#LineLog(line1, line2)
+  " Both the working copy entry and the dedupe below look at the buffer we were
+  " called from, ':Gclog!' does not jump so it is still the current one
+  let cur_bufnr = bufnr()
+  let cur_lines = getline(a:line1, a:line2)
+
+  exe printf("%d,%dGclog!", a:line1, a:line2)
+  let items = getqflist()
+
+  " Git failures come back as entries pointing nowhere
+  let errors = filter(copy(items), '!v:val.bufnr || !v:val.lnum')
+  if !empty(errors)
+    " Drop the list fugitive just pushed, we are not showing it
+    cclose
+    silent! colder
+    return init#ShowErrors(map(errors, 'v:val.text'))
+  endif
+
+  " 'git log -L' opens its hunk at the range, so the lines we want start there.
+  " Past versions can be shorter, getbufline stops at the end of the object.
+  let versions = []
+  for item in items
+    call bufload(item.bufnr)
+    call add(versions, getbufline(item.bufnr, item.lnum, item.lnum + a:line2 - a:line1))
+    " let item.module ..= ' ' .. item.text
+    let item.text = trim(get(versions[-1], 0, ''))
+  endfor
+
+  " The newest commit that touched the range is only worth opening as an object
+  " while it reads differently from what we have in front of us
+  if !empty(versions) && versions[0] == cur_lines
+    let items[0].bufnr = cur_bufnr
+    let items[0].lnum = a:line1
+  else
+    " No module, so it shows up as the plain file it is
+    call insert(items, #{bufnr: cur_bufnr, lnum: a:line1, col: 1,
+          \ text: trim(get(cur_lines, 0, ''))})
+  endif
+  call qutil#SetQuickfix(items, 'Line log', #{replace: v:true})
+endfunction
+""}}}
+
 """"""""""""""""""""""""" Worktree """"""""""""""""""""""""""" {{{
 function! git#WorktreePath()
   return stdpath("state") .. "/worktree"
+endfunction
+
+function! git#WorktreeCommonPath()
+  let path = init#SystemOrThrow(["git", "-C", git#WorktreePath(), "rev-parse", "--git-common-dir"])[0]
+  return fnamemodify(path, ":h")
 endfunction
 
 function! git#OpenWorktree(branch, repo, make_opts)
@@ -1043,7 +1153,10 @@ endfunction
 function! git#CloseWorktree()
   const path = git#WorktreePath()
   if isdirectory(path)
-    let old_git_repo = git#ExecuteOrThrow([FugitiveExtractGitDir(path), 'rev-parse', '--git-common-dir'])[0]
+    let common = git#WorktreeCommonPath()
+    if stridx(getcwd(), path) == 0
+      exe "cd " .. common
+    endif
     call delete(path, 'rf')
     let bufs = map(getbufinfo({'buflisted': 1}), 'v:val.bufnr')
     for b in bufs
@@ -1051,7 +1164,7 @@ function! git#CloseWorktree()
         exe "bwipeout " .. b
       endif
     endfor
-    call git#ExecuteOrThrow([old_git_repo, "worktree", "prune"])
+    call init#SystemOrThrow(["git", "--git-dir=" .. FugitiveExtractGitDir(common), "worktree", "prune"])
   endif
 endfunction
 
@@ -1067,8 +1180,14 @@ function! git#Install()
   nnoremap <silent> <leader>d <cmd> call git#DiffToggle()<CR>
   autocmd! OptionSet diff call git#DiffToggleMaps()
 
-  command! -nargs=? -count=1 -complete=customlist,BranchCompl Changes
+  command! -nargs=1 -range=1 -addr=other -complete=customlist,BranchCompl Changes
         \ call git#ShowChanges(<q-args>, <count>)
+
+  command! -nargs=0 -range Gl call git#LineLog(<line1>, <line2>)
+  command! -nargs=1 Gs call git#Search(<q-args>)
+
+  cabbr Gb Git blame
+  cabbr Gd lefta Gdiffsplit
 
   command! -nargs=? -complete=customlist,UnstagedCompl Dirty
         \ call git#GetUnstaged()->qutil#CommandPass(<q-args>)->qutil#DropInQuickfix("Unstaged")
