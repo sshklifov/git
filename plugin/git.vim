@@ -998,18 +998,50 @@ endfunction
 ""}}}
 
 """"""""""""""""""""""""" Search """"""""""""""""""""""""""" {{{
-" Every changed line matching the pattern, from all commits that touched one
-function! git#Search(pattern)
+" Every changed line matching the pattern, from all commits that touched one.
+" With a bang the entries land in the commit diff instead of in the file
+function! git#Search(bang, pattern)
   " \x01 marks commits, a bare hash could also be a patch line
   let cmd = ["-c", "diff.noprefix=false", "-c", "core.quotepath=false", "log",
         \ "-i", "-G" .. a:pattern, "-p", "-U0", "--no-color", "--no-ext-diff",
         \ "--format=%x01%H%x01%P"]
   try
     let lines = git#ExecuteOrThrow(cmd, "Bad pattern: " .. a:pattern)
-    call qutil#SetQuickfix(s:SearchItems(lines, a:pattern), 'Search')
+    let items = s:SearchItems(lines, a:pattern)
+    if !empty(a:bang)
+      let items = s:SearchInDiff(items)
+    endif
+    call qutil#SetQuickfix(items, 'Search')
   catch
     echo v:exception
   endtry
+endfunction
+
+" Move the entries onto the commit itself, at the line inside its diff. Both list
+" the changed lines in the same order, so scanning forward keeps them in step
+function! s:SearchInDiff(items)
+  let [objects, scans] = [#{}, #{}]
+  for item in a:items
+    let nr = bufadd(FugitiveFind(item.commit))
+    if !has_key(objects, item.commit)
+      call bufload(nr)
+      let objects[item.commit] = getbufline(nr, 1, '$')
+      let scans[item.commit] = 0
+    endif
+    " A different diff algorithm can group the change otherwise, leave those be
+    let idx = indexof(objects[item.commit], 'v:val ==# item.patch',
+          \ #{startidx: scans[item.commit]})
+    if idx < 0
+      continue
+    endif
+    let scans[item.commit] = idx + 1
+
+    call remove(item, 'filename')
+    let [item.bufnr, item.lnum] = [nr, idx + 1]
+    let item.module = printf('%s:%s %s', strpart(item.commit, 0, 8), item.path,
+          \ item.patch[0])
+  endfor
+  return a:items
 endfunction
 
 " Removed lines are reported in the parent, the last commit still holding them
@@ -1040,14 +1072,16 @@ function! s:SearchItems(lines, pattern)
       if line[1:] =~? a:pattern && !empty(parent) && !empty(old_path)
         call add(items, #{filename: FugitiveFind(parent .. ':' .. old_path),
               \ lnum: old_lnum, col: 1, text: line[1:],
-              \ module: printf('%s:%s -', strpart(parent, 0, 8), old_path)})
+              \ module: printf('%s:%s -', strpart(parent, 0, 8), old_path),
+              \ commit: hash, patch: line, path: old_path})
       endif
       let old_lnum += 1
     elseif in_hunk && line[0] == '+'
       if line[1:] =~? a:pattern && !empty(new_path)
         call add(items, #{filename: FugitiveFind(hash .. ':' .. new_path),
               \ lnum: new_lnum, col: 1, text: line[1:],
-              \ module: printf('%s:%s +', strpart(hash, 0, 8), new_path)})
+              \ module: printf('%s:%s +', strpart(hash, 0, 8), new_path),
+              \ commit: hash, patch: line, path: new_path})
       endif
       let new_lnum += 1
     endif
@@ -1184,7 +1218,7 @@ function! git#Install()
         \ call git#ShowChanges(<q-args>, <count>)
 
   command! -nargs=0 -range Gl call git#LineLog(<line1>, <line2>)
-  command! -nargs=1 Gs call git#Search(<q-args>)
+  command! -nargs=1 -bang Gs call git#Search("<bang>", <q-args>)
 
   cabbr Gb Git blame
   cabbr Gd lefta Gdiffsplit
