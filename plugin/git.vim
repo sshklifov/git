@@ -1003,7 +1003,7 @@ function! git#Search(pattern)
   " \x01 marks commits, a bare hash could also be a patch line
   let cmd = ["-c", "diff.noprefix=false", "-c", "core.quotepath=false", "log",
         \ "-i", "-G" .. a:pattern, "-p", "-U0", "--no-color", "--no-ext-diff",
-        \ "--format=%x01%H%x01%P%x01%s"]
+        \ "--format=%x01%H%x01%P"]
   try
     let lines = git#ExecuteOrThrow(cmd, "Bad pattern: " .. a:pattern)
     call qutil#SetQuickfix(s:SearchItems(lines, a:pattern), 'Search')
@@ -1015,7 +1015,7 @@ endfunction
 " Removed lines are reported in the parent, the last commit still holding them
 function! s:SearchItems(lines, pattern)
   let items = []
-  let [hash, parent, subject] = ['', '', '']
+  let [hash, parent] = ['', '']
   let [old_path, new_path] = ['', '']
   let [old_lnum, new_lnum] = [0, 0]
   " A removed '-- foo' reads '--- foo', so file names only count before a hunk
@@ -1023,7 +1023,7 @@ function! s:SearchItems(lines, pattern)
 
   for line in a:lines
     if line[0] == "\x01"
-      let [hash, parents, subject] = split(line, "\x01", v:true)[1:]
+      let [hash, parents] = split(line, "\x01", v:true)[1:]
       let parent = get(split(parents), 0, '')
       let in_hunk = v:false
     elseif line =~# '^diff --git '
@@ -1040,14 +1040,14 @@ function! s:SearchItems(lines, pattern)
       if line[1:] =~? a:pattern && !empty(parent) && !empty(old_path)
         call add(items, #{filename: FugitiveFind(parent .. ':' .. old_path),
               \ lnum: old_lnum, col: 1, text: line[1:],
-              \ module: printf('%s - %s', strpart(hash, 0, 8), subject)})
+              \ module: printf('%s:%s -', strpart(parent, 0, 8), old_path)})
       endif
       let old_lnum += 1
     elseif in_hunk && line[0] == '+'
       if line[1:] =~? a:pattern && !empty(new_path)
         call add(items, #{filename: FugitiveFind(hash .. ':' .. new_path),
               \ lnum: new_lnum, col: 1, text: line[1:],
-              \ module: printf('%s + %s', strpart(hash, 0, 8), subject)})
+              \ module: printf('%s:%s +', strpart(hash, 0, 8), new_path)})
       endif
       let new_lnum += 1
     endif
