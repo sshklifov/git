@@ -1000,14 +1000,20 @@ endfunction
 """"""""""""""""""""""""" Search """"""""""""""""""""""""""" {{{
 " Every changed line matching the pattern, from all commits that touched one.
 " With a bang the entries land in the commit diff instead of in the file
-function! git#Search(bang, pattern)
+function! git#Search(bang, args)
+  let [extra, pattern] = s:SearchArgs(a:args)
+  if empty(pattern)
+    echo "No pattern"
+    return
+  endif
+
   " \x01 marks commits, a bare hash could also be a patch line
   let cmd = ["-c", "diff.noprefix=false", "-c", "core.quotepath=false", "log",
-        \ "-i", "-G" .. a:pattern, "-p", "-U0", "--no-color", "--no-ext-diff",
-        \ "--format=%x01%H%x01%P"]
+        \ "-i", "-G" .. pattern, "-p", "-U0", "--no-color", "--no-ext-diff",
+        \ "--format=%x01%H%x01%P"] + extra
   try
-    let lines = git#ExecuteOrThrow(cmd, "Bad pattern: " .. a:pattern)
-    let items = s:SearchItems(lines, a:pattern)
+    let lines = git#ExecuteOrThrow(cmd, "Bad pattern: " .. pattern)
+    let items = s:SearchItems(lines, pattern)
     if !empty(a:bang)
       let items = s:SearchInDiff(items)
     endif
@@ -1015,6 +1021,46 @@ function! git#Search(bang, pattern)
   catch
     echo v:exception
   endtry
+endfunction
+
+" Flags accepted before the pattern, mapped to whether they take a value
+let s:search_flags = {
+      \ '--author': v:true, '--committer': v:true,
+      \ '--since': v:true, '--until': v:true,
+      \ '--grep': v:true, '--diff-filter': v:true, '--max-count': v:true,
+      \ '--all': v:false, '--reverse': v:false,
+      \ '--no-merges': v:false, '--first-parent': v:false}
+
+" Swallow the flags, whatever is left over is the pattern. Both spellings end up
+" as one word, git takes no value of its own after '--since=1 year ago'
+function! s:SearchArgs(args)
+  let words = s:SearchWords(a:args)
+  let extra = []
+  while !empty(words) && has_key(s:search_flags, matchstr(words[0], '^[^=]*'))
+    let flag = remove(words, 0)
+    if flag !~# '=' && s:search_flags[flag] && !empty(words)
+      let flag ..= '=' .. remove(words, 0)
+    endif
+    call add(extra, substitute(flag, '["'']\|\\\(.\)', '\1', 'g'))
+  endwhile
+  return [extra, join(words)]
+endfunction
+
+" Same shape fugitive splits ':Git' arguments with, minus its expansion pass.
+" Expanding is what makes ':Gclog -S init#Sshterm' search for the wrong thing
+function! s:SearchWords(args)
+  let words = []
+  let rest = a:args
+  while rest =~# '\S'
+    let word = matchstr(rest, '^\s*\%("\%([^"]\|""\|\\"\)*"\|''[^'']*''\|\\.\|\S\)\+')
+    let rest = strpart(rest, len(word))
+    call add(words, trim(word))
+  endwhile
+  return words
+endfunction
+
+function! GsCompl(ArgLead, CmdLine, CursorPos)
+  return filter(keys(s:search_flags), 'stridx(v:val, a:ArgLead) == 0')
 endfunction
 
 " Move the entries onto the commit itself, at the line inside its diff. Both list
@@ -1218,7 +1264,8 @@ function! git#Install()
         \ call git#ShowChanges(<q-args>, <count>)
 
   command! -nargs=0 -range Gl call git#LineLog(<line1>, <line2>)
-  command! -nargs=1 -bang Gs call git#Search("<bang>", <q-args>)
+  command! -nargs=1 -bang -complete=customlist,GsCompl Gs
+        \ call git#Search("<bang>", <q-args>)
 
   cabbr Gb Git blame
   cabbr Gd lefta Gdiffsplit
