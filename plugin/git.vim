@@ -863,25 +863,52 @@ function! s:OrderReviewItems(items)
   return sort(items, {a, b -> a.order - b.order})
 endfunction
 
-function! git#CompleteFile() abort
-  if !exists("g:git_review_stack")
-    echo "Start a review first"
-    return
-  endif
+function! git#CompleteFile()
   " Close diff
   if git#DiffWinid() >= 0
     call git#DiffToggle()
   endif
 
+  const review_mode = exists("g:git_review_stack")
+  if !review_mode
+    " Outside a review, drop the entry we are standing on
+    const idx = getqflist(#{idx: 0}).idx
+    if idx == 0
+      " An empty list has no entry to stand on
+      echo "Nothing to complete"
+      return
+    endif
+    const title = getqflist(#{title: 0}).title
+    let items = getqflist()
+    call remove(items, idx - 1)
+    if empty(items)
+      call qutil#CloseQuickfix()
+      echo "Completed"
+      return
+    endif
+    " Select the next entry
+    call setqflist([], 'r', #{title: title, items: items,
+          \ idx: min([idx, len(items)])})
+    return
+  endif
+
   let new_items = copy(g:git_review_stack[-1])
   call filter(new_items, "v:val.bufnr != bufnr()")
   call add(g:git_review_stack, new_items)
-  if empty(new_items)
-    call init#Warn("Review completed")
-    unlet g:git_review_stack
-  else
+  const completed = empty(new_items)
+  if !completed
     call qutil#SetQuickfix(new_items, "Review")
     cc
+    return
+  endif
+
+  unlet g:git_review_stack
+  " Untracked files never show up in the diff, they are worth a mention
+  let untracked = git#GetUntracked()
+  if empty(untracked)
+    call init#Warn("Review completed")
+  else
+    call init#Warn("Review completed, %d :Untracked file(s).", len(untracked))
   endif
 endfunction
 
@@ -1183,41 +1210,67 @@ endfunction
 ""}}}
 
 """"""""""""""""""""""""" Worktree """"""""""""""""""""""""""" {{{
-function! git#WorktreePath()
+" Every repo gets its own directory under the root. One shared path used to make
+" fugitive hand out the previous repo's git dir: it memoizes path -> git dir in
+" script local dictionaries that nothing invalidates, so recycling the path
+" across repos left it resolving to a git dir that had since been pruned.
+function! git#WorktreeRoot()
   return stdpath("state") .. "/worktree"
 endfunction
 
-function! git#WorktreeCommonPath()
-  let path = init#SystemOrThrow(["git", "-C", git#WorktreePath(), "rev-parse", "--git-common-dir"])[0]
-  return fnamemodify(path, ":h")
+" Takes a repo path or a bare name, so ~/bd-video and 'bd-video' agree.
+function! git#WorktreePath(repo)
+  const name = fnamemodify(substitute(a:repo, '/\+$', '', ''), ":t")
+  return empty(name) ? '' : git#WorktreeRoot() .. "/" .. name
+endfunction
+
+" A worktree stands in for the repo it came from wherever the repo is what
+" matters, such as which build command to run.
+function! git#SourceRepo(worktree)
+  const root = git#WorktreeRoot()
+  if a:worktree ==# root
+    " The root holds worktrees, it is not one itself.
+    return ''
+  endif
+  if stridx(a:worktree, root .. "/") != 0
+    return a:worktree
+  endif
+  const common = init#SystemOrThrow(["git", "-C", a:worktree, "rev-parse", "--git-common-dir"])[0]
+  return fnamemodify(common, ":h")
+endfunction
+
+" Opens an already created worktree, by name or by the repo it belongs to.
+function! git#WorktreeCommand(name)
+  if !empty(a:name)
+    let path = git#WorktreePath(a:name)
+  else
+    let repo = git#SourceRepo(FugitiveWorkTree())
+    let path = empty(repo) ? git#WorktreeRoot() : git#WorktreePath(repo)
+  endif
+
+  if !isdirectory(path)
+    return init#Warn("No worktree at %s!", path)
+  endif
+  exe "e " .. path
+endfunction
+
+" A worktree is named after the repo it belongs to, so completing on the open
+" ones never offers a repo that has nothing to open.
+function! WorktreeCompl(ArgLead, CmdLine, CursorPos)
+  let worktrees = filter(glob(git#WorktreeRoot() .. "/*", 0, 1), 'isdirectory(v:val)')
+  return filter(map(worktrees, 'fnamemodify(v:val, ":t")'), 'stridx(v:val, a:ArgLead) == 0')
 endfunction
 
 function! git#OpenWorktree(branch, repo, make_opts)
-  const path = git#WorktreePath()
-  const orig_repo = a:repo
-
-  if empty(a:branch)
-    if isdirectory(path)
-      exe "e " .. path
-    else
-      echo "No worktree opened yet!"
-    endif
-    return
+  const repo = git#SourceRepo(a:repo)
+  if empty(repo)
+    return init#Warn("Not inside repo")
   endif
 
-  if path == orig_repo
-    echo "Recursion detected."
-    return
-  endif
+  const path = git#WorktreePath(repo)
+  call git#CloseWorktree(repo)
 
-  if empty(orig_repo)
-    echo "Not inside repo"
-    return
-  endif
-
-  call git#CloseWorktree()
-
-  let git_dir = FugitiveExtractGitDir(orig_repo)
+  const git_dir = FugitiveExtractGitDir(repo)
   call git#ExecuteOrThrow([git_dir, "worktree", "add", path, a:branch])
   exe "e " .. path
   silent only
@@ -1230,21 +1283,23 @@ function! git#OpenWorktree(branch, repo, make_opts)
   endif
 endfunction
 
-function! git#CloseWorktree()
-  const path = git#WorktreePath()
+" Only ever this repo's own worktree, so the others stay where they are.
+function! git#CloseWorktree(repo)
+  const path = git#WorktreePath(a:repo)
   if isdirectory(path)
-    let common = git#WorktreeCommonPath()
     if stridx(getcwd(), path) == 0
-      exe "cd " .. common
+      exe "cd " .. a:repo
     endif
     call delete(path, 'rf')
-    let bufs = map(getbufinfo({'buflisted': 1}), 'v:val.bufnr')
+    " Unlisted buffers matter too: a file that was only ever peeked at belongs
+    " to the worktree that just went away as much as an edited one does.
+    let bufs = map(getbufinfo(), 'v:val.bufnr')
     for b in bufs
       if stridx(bufname(b), path) == 0
-        exe "bwipeout " .. b
+        silent! exe "bwipeout! " .. b
       endif
     endfor
-    call init#SystemOrThrow(["git", "--git-dir=" .. FugitiveExtractGitDir(common), "worktree", "prune"])
+    call init#SystemOrThrow(["git", "--git-dir=" .. FugitiveExtractGitDir(a:repo), "worktree", "prune"])
   endif
 endfunction
 
@@ -1291,7 +1346,7 @@ function! git#Install()
 
   command! -nargs=0 Dangle call git#DangleCommand()
 
-  command! -bang -nargs=? -complete=customlist,BranchCompl Wtree call git#OpenWorktree(<q-args>, FugitiveWorkTree(), #{preview: <bang>0})
+  command! -nargs=? -complete=customlist,WorktreeCompl Wtree call git#WorktreeCommand(<q-args>)
 
   command! -nargs=? -complete=customlist,BranchCompl Base call init#ToClipboard(git#BaselineOrThrow(<q-args>))
   command! Squash call git#SquashCommand()
