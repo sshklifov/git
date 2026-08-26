@@ -115,26 +115,25 @@ function! git#OursOrTheirs()
   call s:SearchOrStay('[<=>]\{7}', 'bW')
 
   if getline('.') =~ '<\{7}'
-    delete
+    delete _
     call s:SearchOrStay('=\{7}', 'W')
     let firstline = line('.')
     call s:SearchOrStay('>\{7}', 'W')
     let lastline = line('.')
-    exe printf("%d,%ddelete", firstline, lastline)
+    exe printf("%d,%ddelete _", firstline, lastline)
   elseif getline('.') =~ '=\{7}'
     let lastline = line('.')
     call s:SearchOrStay('<\{7}', 'bW')
     let firstline = line('.')
-    exe printf("%d,%ddelete", firstline, lastline)
+    exe printf("%d,%ddelete _", firstline, lastline)
     call s:SearchOrStay('>\{7}', 'W')
-    delete
+    delete _
   else
     echo "Not inside conflict!"
     call winrestview(view)
   endif
 endfunction
 
-command! -nargs=0 Resolve call s:OursOrTheirs()
 ""}}}
 
 """"""""""""""""""""""""" Diff open """""""""""""""""""""""""" {{{
