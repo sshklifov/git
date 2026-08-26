@@ -1305,6 +1305,48 @@ endfunction
 
 ""}}}
 
+""""""""""""""""""""""""" Author log """"""""""""""""""""""""""" {{{
+" Commits by one author, mine unless another is named. One entry per commit,
+" landing in the commit itself the way ':Gs!' does.
+function! git#AuthorLog(args)
+  let author = a:args
+  if empty(author)
+    let dict = FugitiveExecute(["config", "user.email"])
+    let author = dict['exit_status'] == 0 ? get(dict['stdout'], 0, '') : ''
+  endif
+  if empty(author)
+    return init#Warn("No author to log")
+  endif
+
+  try
+    let cmd = ["log", "--author=" .. author, "--format=%H%x01%as%x01%s"]
+    let lines = git#ExecuteOrThrow(cmd, "No commits by " .. author)
+    let items = []
+    for line in lines
+      let [hash, date, subject] = split(line, "\x01", v:true)
+      call add(items, #{filename: FugitiveFind(hash), lnum: 1, col: 1,
+            \ text: subject, module: printf('%s %s', strpart(hash, 0, 8), date)})
+    endfor
+    call qutil#SetQuickfix(items, 'Author')
+  catch
+    echo v:exception
+  endtry
+endfunction
+
+" Whoever has committed lately, so a partial name is enough to pick one.
+function! AuthorCompl(ArgLead, CmdLine, CursorPos)
+  if a:CursorPos < len(a:CmdLine)
+    return []
+  endif
+  let dict = FugitiveExecute(["log", "-n", "1000", "--format=%aE"])
+  if dict['exit_status'] != 0
+    return []
+  endif
+  let authors = init#Unique(filter(dict['stdout'], '!empty(v:val)'))
+  return filter(authors, 'stridx(v:val, a:ArgLead) >= 0')
+endfunction
+""}}}
+
 """"""""""""""""""""""""" Install """"""""""""""""""""""""""" {{{
 function! git#Install()
   nnoremap <silent> <leader>fug <cmd> call git#EditFugitive()<CR>
@@ -1321,6 +1363,7 @@ function! git#Install()
   command! -nargs=0 -range Gl call git#LineLog(<line1>, <line2>)
   command! -nargs=1 -bang -complete=customlist,GsCompl Gs
         \ call git#Search("<bang>", <q-args>)
+  command! -nargs=? -complete=customlist,AuthorCompl Ga call git#AuthorLog(<q-args>)
 
   cabbr Gb Git blame
   cabbr Gd lefta Gdiffsplit
