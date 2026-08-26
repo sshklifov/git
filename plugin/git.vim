@@ -815,7 +815,12 @@ function! git#Review(arg)
       endif
     endif
 
-    let bpoint = git#BaselineOrThrow(a:arg)
+    " A plain number is that many commits back from HEAD
+    if a:arg =~# '^\d\+$'
+      let bpoint = git#HashOrThrow("HEAD~" .. a:arg)
+    else
+      let bpoint = git#BaselineOrThrow(a:arg)
+    endif
     " Load files for review.
     " If possible, make the diff windows editable by not passing a ref to fugitive
     if get(a:, "arg", "") == "HEAD"
