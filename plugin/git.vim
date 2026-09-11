@@ -824,18 +824,17 @@ function! git#Review(arg)
     " If possible, make the diff windows editable by not passing a ref to fugitive
     if get(a:, "arg", "") == "HEAD"
       exe "Git difftool --name-only"
-      let bufs = map(getqflist(), "v:val.bufnr")
-      call map(bufs, 'setbufvar(v:val, "commitish", "0")')
+      let commitish = "0"
     else
       exe "Git difftool --name-only " . bpoint
-      let bufs = map(getqflist(), "v:val.bufnr")
-      call map(bufs, 'setbufvar(v:val, "commitish", bpoint)')
+      let commitish = bpoint
     endif
-    if empty(getqflist())
+    let items = s:TrackedItems(commitish) + s:UntrackedItems(commitish)
+    if empty(items)
       echo "Nothing to show."
       cclose
     else
-      let items = s:OrderReviewItems(getqflist())
+      call sort(items, {a, b -> get(a, "order", 0) - get(b, "order", 0)})
       call qutil#SetQuickfix(items, "Review")
       let g:git_review_stack = [items]
       cc 1
@@ -845,16 +844,19 @@ function! git#Review(arg)
   endtry
 endfunction
 
-function! s:OrderReviewItems(items)
-  let items = a:items
-  call assert_true(!empty(items))
-  let commitish = getbufvar(items[0].bufnr, "commitish")
-  if commitish == "0"
-    let commitish = "HEAD"
+" The files the diff itself reports, counted by git. One numstat line per file,
+" in the order they were listed in.
+function! s:TrackedItems(commitish)
+  let items = getqflist()
+  if empty(items)
+    return []
   endif
+  call map(copy(items), 'setbufvar(v:val.bufnr, "commitish", a:commitish)')
+
+  " Nothing is passed to fugitive for an editable diff, git still wants a ref
+  const commitish = a:commitish == "0" ? "HEAD" : a:commitish
   let cmd = ["diff", "--numstat", commitish, '--']
-  let files = map(copy(items), 'bufname(v:val.bufnr)')
-  call extend(cmd, files)
+  call extend(cmd, map(copy(items), 'bufname(v:val.bufnr)'))
 
   let changes = git#ExecuteOrThrow(cmd)
   for idx in range(len(changes))
@@ -864,7 +866,20 @@ function! s:OrderReviewItems(items)
       let items[idx].order = added + deleted
     endif
   endfor
-  return sort(items, {a, b -> a.order - b.order})
+  return items
+endfunction
+
+" No diff ever mentions an untracked file, so it is counted whole. It diffs
+" against an empty side, which reads as the new file it is.
+function! s:UntrackedItems(commitish)
+  let items = []
+  for file in git#GetUntracked()
+    let lines = len(readfile(file))
+    call add(items, #{bufnr: bufadd(file), lnum: 1, col: 1, order: lines,
+          \ text: printf('%d insertions(+), 0 deletions(-)', lines)})
+  endfor
+  call map(copy(items), 'setbufvar(v:val.bufnr, "commitish", a:commitish)')
+  return items
 endfunction
 
 function! git#CompleteFile()
@@ -907,13 +922,7 @@ function! git#CompleteFile()
   endif
 
   unlet g:git_review_stack
-  " Untracked files never show up in the diff, they are worth a mention
-  let untracked = git#GetUntracked()
-  if empty(untracked)
-    call init#Warn("Review completed")
-  else
-    call init#Warn("Review completed, %d :Untracked file(s).", len(untracked))
-  endif
+  call init#Warn("Review completed")
 endfunction
 
 function! git#PostponeFile()
