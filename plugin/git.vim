@@ -205,6 +205,11 @@ function! git#DiffToggle()
     else
       exe "lefta Gdiffsplit"
     endif
+    " Let 'dp' drop reviewed hunks, the commit blob is never written anyway
+    " TODO the dropped hunks are gone once the diff closes, maybe keep them
+    if exists("g:git_review_stack")
+      call win_execute(git#DiffWinid(), "setlocal modifiable noreadonly")
+    endif
     call win_gotoid(was_winid)
   endif
 endfunction
