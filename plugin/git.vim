@@ -1182,10 +1182,34 @@ endfunction
 ""}}}
 
 """"""""""""""""""""""""" Line log """"""""""""""""""""""""""" {{{
+" Every commit that changed the file. ':0Gclog' logs the file of the current
+" buffer, '--follow' is what carries the log past its renames.
+function! git#FileLog()
+  0Gclog! --follow
+  let items = getqflist()
+
+  " Git failures come back as entries pointing nowhere. File log entries carry
+  " no line number, so only the buffer tells them apart
+  let errors = filter(copy(items), '!v:val.bufnr')
+  if !empty(errors)
+    " Drop the list fugitive just pushed, we are not showing it
+    cclose
+    silent! colder
+    return init#ShowErrors(map(errors, 'v:val.text'))
+  endif
+  call qutil#SetQuickfix(items, 'File log', #{replace: v:true})
+endfunction
+
 " Every past version of the lines under the cursor. ':Gclog' already loads the
 " fugitive objects at the right lines, we only swap the commit subject for the
 " lines as they read in that commit.
 function! git#LineLog(line1, line2)
+  " Whole buffer means the file itself: 'git log -L' would walk it line by line
+  " only to stop at the rename the file log follows through
+  if a:line1 <= 1 && a:line2 >= line('$')
+    return git#FileLog()
+  endif
+
   " Both the working copy entry and the dedupe below look at the buffer we were
   " called from, ':Gclog!' does not jump so it is still the current one
   let cur_bufnr = bufnr()
@@ -1378,7 +1402,8 @@ function! git#Install()
   command! -nargs=1 -range=1 -addr=other -complete=customlist,BranchCompl Changes
         \ call git#ShowChanges(<q-args>, <count>)
 
-  command! -nargs=0 -range Gl call git#LineLog(<line1>, <line2>)
+  " No range is the whole file, which git#LineLog logs as the file it is
+  command! -nargs=0 -range=% Gl call git#LineLog(<line1>, <line2>)
   command! -nargs=1 -bang -complete=customlist,GsCompl Gs
         \ call git#Search("<bang>", <q-args>)
   command! -nargs=? -complete=customlist,AuthorCompl Ga call git#AuthorLog(<q-args>)
