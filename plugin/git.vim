@@ -668,24 +668,20 @@ function! git#GetConflicts()
   return init#Unique(conflicts)
 endfunction
 
+" The '<<<<<<<', separator and '>>>>>>>' lines of the conflict under the cursor.
+" With diff3 the separator is '|||||||', that is where our side ends
 function! git#GetHunkRangeAtCursor()
   let view = winsaveview()
   call s:SearchOrStay('<\{7}', 'bW')
-  if getline('.') !~ '<\{7}'
-    return []
-  endif
-  let start = line('.')
+  let start = getline('.') =~ '<\{7}' ? line('.') : 0
   call s:SearchOrStay('>\{7}', 'W')
-  if getline('.') !~ '>\{7}'
-    return []
-  endif
-  let finish = line('.')
+  let finish = getline('.') =~ '>\{7}' ? line('.') : 0
   call winrestview(view)
-  if start <= view.lnum && view.lnum <= finish
-    return [start, finish]
-  else
+  if !start || !finish || view.lnum < start || view.lnum > finish
     return []
   endif
+  let middle = start + match(getline(start, finish), '^[|=]\{7}')
+  return middle > start ? [start, middle, finish] : []
 endfunction
 
 function! s:RebaseCommand(args)
@@ -778,20 +774,56 @@ function! s:ConflictsDiffMain()
     echo "Place cursor inside hunk."
     return
   endif
+  let [start, middle, finish] = range
 
-  let name = FugitiveReal()
-  let range_spec = printf("%s,%s:%s", range[0], range[1], name)
+  " Only the HEAD side came from main. An empty one means main dropped lines there
+  if middle > start + 1
+    let spans = [[start + 1, middle - 1]]
+  else
+    let around = filter([start - 1, finish + 1], 'v:val >= 1 && v:val <= line("$")')
+    let spans = map(around, '[v:val, v:val]')
+  endif
+  if empty(spans)
+    echo "Nothing around the hunk to blame."
+    return
+  endif
+
+  " Blame the buffer as a child of main, so replayed commits never show up
   let main = git#GetMasterOrThrow(v:true)
-  let ret = git#ExecuteOrThrow(["log", "-1", "-L", range_spec, main, "--format=%H", "--no-patch"])
-  if empty(ret)
+  let cmd = ["blame", "--line-porcelain", "--contents", "-", main]
+  for [first, last] in spans
+    call extend(cmd, ["-L", first .. "," .. last])
+  endfor
+  call extend(cmd, ["--", FugitiveReal()])
+  let dict = FugitiveExecute(cmd, #{stdin: getline(1, '$') + ['']})
+  if dict.exit_status != 0
+    return init#ShowErrors(dict.stderr)
+  endif
+  let [commitish, path] = s:NewestBlamed(dict.stdout)
+  if empty(commitish)
     echo "No commits match the range!"
     return
   endif
-  let commitish = ret[0]
-  let url = FugitiveFind(printf("%s:%s", commitish, name))
+  let url = FugitiveFind(printf("%s:%s", commitish, path))
   exe "drop " .. url
   let b:commitish = commitish .. "~1"
   call git#DiffToggle()
+endfunction
+
+" The newest commit in 'git blame --line-porcelain' output, with its path there
+function! s:NewestBlamed(lines)
+  let [newest, newest_time] = [['', ''], -1]
+  let [hash, time] = ['', 0]
+  for line in a:lines
+    if line =~# '^\x\{40} '
+      let hash = line[:39]
+    elseif line =~# '^committer-time '
+      let time = str2nr(line[15:])
+    elseif line =~# '^filename ' && hash !~# '^0\+$' && time > newest_time
+      let [newest, newest_time] = [[hash, line[9:]], time]
+    endif
+  endfor
+  return newest
 endfunction
 
 function ConflictsCompl(ArgLead, CmdLine, CursorPos)
