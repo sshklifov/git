@@ -1328,6 +1328,26 @@ function! git#WorktreeCommand(name)
   exe "e " .. path
 endfunction
 
+" Deletes a worktree, by name or by the repo it belongs to.
+function! git#DeleteWorktreeCommand(name)
+  if !empty(a:name)
+    let path = git#WorktreePath(a:name)
+  else
+    let path = git#WorktreePath(git#SourceRepo(FugitiveWorkTree()))
+  endif
+
+  if empty(path) || !isdirectory(path)
+    return init#Warn("No worktree at %s!", path)
+  endif
+  try
+    " Resolve the repo while the worktree still points at it
+    call git#CloseWorktree(git#SourceRepo(path))
+    echo "Deleted " .. path
+  catch
+    echo v:exception
+  endtry
+endfunction
+
 " A worktree is named after the repo it belongs to, so completing on the open
 " ones never offers a repo that has nothing to open.
 function! WorktreeCompl(ArgLead, CmdLine, CursorPos)
@@ -1464,7 +1484,12 @@ function! git#Install()
 
   command! -nargs=0 Dangle call git#DangleCommand()
 
-  command! -nargs=? -complete=customlist,WorktreeCompl Wtree call git#WorktreeCommand(<q-args>)
+  command! -nargs=? -bang -complete=customlist,WorktreeCompl Wtree
+        \ if empty("<bang>") |
+        \   call git#WorktreeCommand(<q-args>) |
+        \ else |
+        \   call git#DeleteWorktreeCommand(<q-args>) |
+        \ endif
 
   command! -nargs=? -complete=customlist,BranchCompl Base call init#ToClipboard(git#BaselineOrThrow(<q-args>))
   command! Squash call git#SquashCommand()
