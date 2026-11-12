@@ -538,6 +538,7 @@ endfunction
 
 function! git#PushCommand(bang)
   try
+    call git#InsideGitOrThrow()
     if !empty(a:bang)
       call git#ExecuteOrThrow(["push", "--force", "origin", "HEAD"])
     else
