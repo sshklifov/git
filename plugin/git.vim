@@ -1352,7 +1352,7 @@ endfunction
 " ones never offers a repo that has nothing to open.
 function! WorktreeCompl(ArgLead, CmdLine, CursorPos)
   let worktrees = filter(glob(git#WorktreeRoot() .. "/*", 0, 1), 'isdirectory(v:val)')
-  return filter(map(worktrees, 'fnamemodify(v:val, ":t")'), 'stridx(v:val, a:ArgLead) == 0')
+  return filter(map(worktrees, 'fnamemodify(v:val, ":t")'), 'stridx(v:val, a:ArgLead) >= 0')
 endfunction
 
 function! git#OpenWorktree(branch, repo, make_opts)
