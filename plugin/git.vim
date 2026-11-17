@@ -838,18 +838,17 @@ endfunction
 ""}}}
 
 """"""""""""""""""""""""" Review """"""""""""""""""""""""""" {{{
-function! git#Review(arg)
+function! git#Review(bang, arg)
   try
-    " Refresh current state of review
+    " Refresh current state of review, only a bang starts over
     if exists("g:git_review_stack")
-      if !empty(a:arg)
-        unlet g:git_review_stack
-      else
+      if empty(a:bang)
         let items = g:git_review_stack[-1]
         call qutil#SetQuickfix(items, "Review")
         echo "Review in progress, refreshing quickfix..."
         return
       endif
+      unlet g:git_review_stack
     endif
 
     " A plain number is that many commits back from HEAD
@@ -1499,9 +1498,9 @@ function! git#Install()
   command! -nargs=? -complete=customlist,ConflictsCompl Conflicts call init#TryCall(expand("<SID>") .. 'Conflicts' .. <q-args>)
   command! -nargs=0 Resolve call git#OursOrTheirs()
 
-  command! -nargs=? -complete=customlist,BranchCompl Review call git#Review(<q-args>)
-  command! -nargs=0 D Review HEAD
-  command! -nargs=? R Review <args>
+  command! -nargs=? -bang -complete=customlist,BranchCompl Review call git#Review("<bang>", <q-args>)
+  command! -nargs=0 -bang D Review<bang> HEAD
+  command! -nargs=? -bang R Review<bang> <args>
   command! -nargs=0 Uncomplete call git#UncompleteFiles()
 
   nnoremap <silent> <leader>ok <cmd> call git#CompleteFile()<CR>
