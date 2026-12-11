@@ -1323,9 +1323,50 @@ function! git#WorktreeCommand(name)
   endif
 
   if !isdirectory(path)
-    return init#Warn("No worktree at %s!", path)
+    return s:OfferWorktree(a:name, path)
   endif
   exe "e " .. path
+endfunction
+
+" A missing worktree is offered for creation, on a freshly fetched origin branch
+" picked from a list, newest first.
+function! s:OfferWorktree(name, path)
+  " Resolved the way :Repos does, git needs the full path
+  let repos = empty(a:name) ? [git#SourceRepo(FugitiveWorkTree())]
+        \ : qutil#GetRepos()->qutil#CommandPass(a:name)
+  let repo = len(repos) == 1 ? repos[0] : ''
+  if empty(repo)
+    return init#Warn("No worktree at %s!", a:path)
+  endif
+  try
+    let git_dir = FugitiveExtractGitDir(repo)
+    call git#ExecuteOrThrow([git_dir, "fetch", "origin"], "Failed to fetch!")
+    let branches = git#ExecuteOrThrow([git_dir, "for-each-ref", "--sort=-committerdate",
+          \ "--format=%(refname:lstrip=3)", "refs/remotes/origin/"])
+    call filter(branches, 'v:val !=# "HEAD"')
+    let nr = qutil#CreateOneShotQuickfix(branches, 'Worktree ' .. fnamemodify(repo, ":t"),
+          \ expand("<SID>") .. "OnWorktreeBranch", repo)
+    if nr > 0
+      redraw
+      echo printf("No worktree for %s yet, select a branch to create it on", fnamemodify(repo, ":t"))
+    endif
+  catch
+    echo v:exception
+  endtry
+endfunction
+
+" A local branch is kept as it is, unpushed commits and all. Only a branch that
+" exists on origin alone gets a local one tracking it.
+function! s:OnWorktreeBranch(repo, branch)
+  try
+    let git_dir = FugitiveExtractGitDir(a:repo)
+    if empty(git#GetRefs('refs/heads/', a:branch, git_dir)->filter('v:val ==# a:branch'))
+      call git#TrackBranch("", a:branch, git_dir)
+    endif
+    call git#OpenWorktree(a:branch, a:repo, #{})
+  catch
+    echo v:exception
+  endtry
 endfunction
 
 " Deletes a worktree, by name or by the repo it belongs to.
@@ -1348,11 +1389,11 @@ function! git#DeleteWorktreeCommand(name)
   endtry
 endfunction
 
-" A worktree is named after the repo it belongs to, so completing on the open
-" ones never offers a repo that has nothing to open.
+" The open worktrees plus every repo :Repos knows of, since a missing worktree
+" is offered for creation.
 function! WorktreeCompl(ArgLead, CmdLine, CursorPos)
   let worktrees = filter(glob(git#WorktreeRoot() .. "/*", 0, 1), 'isdirectory(v:val)')
-  return filter(map(worktrees, 'fnamemodify(v:val, ":t")'), 'stridx(v:val, a:ArgLead) >= 0')
+  return qutil#FileCompletionPass(worktrees + qutil#GetRepos(), a:ArgLead)
 endfunction
 
 function! git#OpenWorktree(branch, repo, make_opts)
